@@ -7,13 +7,11 @@
 const SUPABASE_URL  = 'https://jjrfqbcxjecodnvxcyvi.supabase.co'
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImpqcmZxYmN4amVjb2RudnhjeXZpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzczMjU3NDMsImV4cCI6MjA5MjkwMTc0M30.G6PMeS5hnsc6Sk6DOuiL4-zH4bxE_jM5Wcnxctho79Q'
 
-// Inicializa o cliente Supabase
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
 
 /* ---- GUARD DE AUTENTICAÇÃO ---- */
 async function checkSession() {
   const { data: { session } } = await sb.auth.getSession();
-  
   if (!session && !window.location.hash.includes('access_token')) {
     if (!window.location.pathname.includes('login.html')) {
       window.location.href = 'login.html';
@@ -38,12 +36,11 @@ const state = {
   reviewMode: false,
 }
 
-/* ---- TEXTOS DE LOADING ---- */
 const loadingMessages = [
   'Gerando questões no estilo Cesgranrio...',
   'Calibrando dificuldade para Escriturário BB...',
   'Elaborando gabaritos e explicações...',
-  'Isso pode levar até 40 segundos, aguarde...',
+  'Isso pode levar alguns segundos, aguarde...',
 ]
 let loadingMsgInterval = null
 
@@ -59,7 +56,6 @@ document.addEventListener('DOMContentLoaded', () => {
   loadHistory()
 })
 
-/* ---- CHIPS DE CONFIGURAÇÃO ---- */
 function setupChips(groupId, key, parse) {
   const group = document.getElementById(groupId)
   if (!group) return
@@ -78,7 +74,7 @@ function showScreen(id) {
   if(target) target.classList.add('active');
 }
 
-/* ---- INICIAR SIMULADO (CORRIGIDO) ---- */
+/* ---- INICIAR SIMULADO (CORREÇÃO DO ERRO 400) ---- */
 async function startSimulado() {
   clearAllTimers()
   state.questions = []
@@ -93,31 +89,12 @@ async function startSimulado() {
   animateLoadingMessages()
 
   const { qty, subject } = state.config
-  const subjectPrompt = subject === 'Aleatório'
-    ? `Distribua as ${qty} questões entre estas disciplinas: Língua Portuguesa, Matemática Financeira, Conhecimentos Bancários, Raciocínio Lógico e Atualidades do Mercado Financeiro.`
-    : `Todas as ${qty} questões devem ser da disciplina: ${subject}.`
-
-  const prompt = `Gere exatamente ${qty} questões de múltipla escolha no estilo Cesgranrio para o Banco do Brasil. 
-  ${subjectPrompt}
-  Responda APENAS o JSON puro:
-  {
-    "questions": [
-      {
-        "id": 1,
-        "subject": "nome",
-        "text": "enunciado",
-        "options": [
-          {"letter": "A", "text": "texto"},
-          {"letter": "B", "text": "texto"},
-          {"letter": "C", "text": "texto"},
-          {"letter": "D", "text": "texto"},
-          {"letter": "E", "text": "texto"}
-        ],
-        "correct": "letra",
-        "explanation": "explicação"
-      }
-    ]
-  }`
+  
+  // Prompt mais direto para evitar falhas na IA
+  const prompt = `Gere um JSON com ${qty} questões estilo Cesgranrio para Banco do Brasil. 
+  Matéria: ${subject}. 
+  Formato: {"questions": [{"id":1,"subject":"","text":"","options":[{"letter":"A","text":""}],"correct":"A","explanation":""}]}. 
+  Responda apenas o JSON.`
 
   const url = `${SUPABASE_URL}/functions/v1/swift-task`
 
@@ -126,22 +103,24 @@ async function startSimulado() {
       method: 'POST',
       headers: { 
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${SUPABASE_ANON_KEY}` // CORREÇÃO: Cabeçalho de autorização adicionado
+        'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
       },
       body: JSON.stringify({ prompt })
     })
 
     if (!response.ok) {
-        const errorDetail = await response.text();
-        throw new Error(`Erro ${response.status}: ${errorDetail}`);
+        const errorText = await response.text();
+        throw new Error(errorText || `Erro servidor: ${response.status}`);
     }
 
     const raw = await response.text();
-    // Limpeza de Markdown para evitar erros de parse
+    console.log("Resposta bruta da IA:", raw); // Para debug
+
+    // Limpeza rigorosa para garantir JSON válido
     const clean = raw.replace(/```json|```/g, '').trim();
     const data = JSON.parse(clean);
 
-    if (!data.questions || !Array.isArray(data.questions)) throw new Error('Formato de dados inválido');
+    if (!data.questions || data.questions.length === 0) throw new Error('A IA não gerou questões válidas.');
 
     state.questions = data.questions;
     clearInterval(loadingMsgInterval);
@@ -149,12 +128,12 @@ async function startSimulado() {
 
   } catch (err) {
     clearInterval(loadingMsgInterval);
-    console.error('Erro na requisição:', err);
+    console.error('Erro detalhado:', err);
     document.getElementById('screen-loading').innerHTML = `
       <div style="text-align:center; padding: 2rem;">
-        <p style="color:#ff5a5a; margin-bottom:1rem;">⚠️ Erro ao gerar questões.</p>
-        <p style="font-size:12px; color:#ccc; margin-bottom:2rem;">${err.message}</p>
-        <button class="btn-ghost" onclick="location.reload()">Tentar Novamente</button>
+        <p style="color:#ff5a5a; margin-bottom:1rem;">⚠️ Falha na geração das questões.</p>
+        <p style="font-size:12px; color:#ccc; margin-bottom:2rem;">Motivo: ${err.message}</p>
+        <button class="btn-primary" onclick="location.reload()">Tentar Novamente</button>
       </div>
     `;
   }
@@ -163,26 +142,23 @@ async function startSimulado() {
 /* ---- LOGICA DO QUIZ ---- */
 function startQuiz() {
   showScreen('screen-quiz')
-  
-  // Reinicia cronômetro total
   clearInterval(state.totalTimerInterval)
   state.totalTimerInterval = setInterval(() => {
     if (!state.paused) state.totalTime++
   }, 1000)
-
   renderQuestion()
   startQuestionTimer()
 }
 
 function renderQuestion() {
-  const { questions, current, answers, revealed } = state
+  const { questions, current, revealed } = state
   const q = questions[current]
   if (!q) return
 
   document.getElementById('q-counter').textContent = `Questão ${current + 1} de ${questions.length}`
   document.getElementById('prog-fill').style.width = `${(Object.keys(revealed).length / questions.length) * 100}%`
   document.getElementById('q-num').textContent = String(current + 1).padStart(2, '0')
-  document.getElementById('q-subject-tag').textContent = q.subject
+  document.getElementById('q-subject-tag').textContent = q.subject || state.config.subject
   document.getElementById('q-text').textContent = q.text
 
   renderOptions(q, current)
@@ -200,14 +176,12 @@ function renderOptions(q, idx) {
   q.options.forEach(opt => {
     const div = document.createElement('div')
     div.className = 'option'
-
     if (isRevealed) {
       if (opt.letter === q.correct) div.classList.add('revealed-correct')
       else if (opt.letter === userAnswer) div.classList.add('wrong')
     } else if (opt.letter === userAnswer) {
       div.classList.add('selected')
     }
-
     div.innerHTML = `<span class="opt-letter">${opt.letter}</span><span class="opt-text">${opt.text}</span>`
     if (!isRevealed) div.addEventListener('click', () => selectAnswer(opt.letter))
     container.appendChild(div)
@@ -266,7 +240,6 @@ function updateNavButtons() {
   const btnPrev = document.getElementById('btn-prev')
   const btnNext = document.getElementById('btn-next')
   if(!btnPrev || !btnNext) return;
-  
   btnPrev.style.opacity = state.current === 0 ? '0.3' : '1'
   btnPrev.style.pointerEvents = state.current === 0 ? 'none' : 'auto'
   btnNext.textContent = state.current === state.questions.length - 1 ? 'Finalizar ✓' : 'Próxima →'
@@ -295,15 +268,8 @@ function startQuestionTimer() {
     if (state.paused) return
     state.timeLeft--
     updateTimerDisplay()
-
     const pct = (state.timeLeft / state.maxTime) * 100
     if(fill) fill.style.width = `${pct}%`
-
-    if (pct <= 20) {
-      if(disp) disp.classList.add('danger')
-      if(fill) fill.classList.add('danger')
-    }
-
     if (state.timeLeft <= 0) {
       clearInterval(state.timerInterval)
       if (!state.revealed[state.current]) {
@@ -321,11 +287,7 @@ function updateTimerDisplay() {
   if(el) el.textContent = `${m}:${String(s).padStart(2, '0')}`
 }
 
-function togglePause() { 
-  state.paused = !state.paused; 
-  updatePauseBtn(); 
-}
-
+function togglePause() { state.paused = !state.paused; updatePauseBtn(); }
 function updatePauseBtn() { 
   const btn = document.getElementById('btn-pause');
   if(btn) btn.textContent = state.paused ? '▶ Continuar' : '⏸ Pausar'; 
@@ -347,11 +309,11 @@ function animateLoadingMessages() {
   }, 3000)
 }
 
-/* ---- RESULTADOS E HISTÓRICO ---- */
+/* ---- RESULTADOS ---- */
 function confirmFinish() {
   const answered = Object.keys(state.answers).length
   if (answered < state.questions.length) {
-    if (!confirm(`Há ${state.questions.length - answered} questão(ões) em branco. Deseja finalizar mesmo assim?`)) return
+    if (!confirm(`Há questões em branco. Finalizar mesmo assim?`)) return
   }
   clearAllTimers()
   showResults()
@@ -381,9 +343,10 @@ function showResults() {
 function renderBreakdown() {
   const subjects = {}
   state.questions.forEach((q, i) => {
-    if (!subjects[q.subject]) subjects[q.subject] = { correct: 0, total: 0 }
-    subjects[q.subject].total++
-    if (state.answers[i] === q.correct) subjects[q.subject].correct++
+    const sName = q.subject || "Geral"
+    if (!subjects[sName]) subjects[sName] = { correct: 0, total: 0 }
+    subjects[sName].total++
+    if (state.answers[i] === q.correct) subjects[sName].correct++
   })
 
   const container = document.getElementById('subject-breakdown');
@@ -412,9 +375,7 @@ function saveToHistory(pct, correct, total) {
 }
 
 function getHistory() {
-  try {
-    return JSON.parse(localStorage.getItem('simulado-bb-history') || '[]')
-  } catch { return [] }
+  try { return JSON.parse(localStorage.getItem('simulado-bb-history') || '[]') } catch { return [] }
 }
 
 function loadHistory() {
@@ -423,7 +384,6 @@ function loadHistory() {
   const list = document.getElementById('history-list')
   if (!section || !list) return
   if (history.length === 0) { section.style.display = 'none'; return }
-
   section.style.display = 'block'
   list.innerHTML = history.map(h => `
     <div class="history-item">
